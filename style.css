@@ -974,31 +974,54 @@ body {
   color: var(--text-dim);
 }
 
-.rates-grid {
+.rates-section {
+  margin-bottom: 18px;
+}
+
+.rates-title-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.rates-grid-top {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
   gap: 10px;
 }
 
 .rate-item {
   background: rgba(255, 255, 255, 0.08);
-  border-radius: 12px;
-  padding: 10px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 14px;
+  padding: 12px 14px;
   display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 8px;
+  flex-direction: column;
+  gap: 4px;
 }
 
-.rate-code {
-  font-size: 0.85rem;
-  color: var(--text-muted);
+.rate-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.rate-country {
+  font-size: 0.9rem;
   font-weight: 600;
 }
 
+.rate-unit {
+  font-size: 0.76rem;
+  color: var(--text-dim);
+}
+
 .rate-val {
-  font-size: 1.05rem;
+  font-size: 1.18rem;
   font-weight: 700;
+  letter-spacing: -0.02em;
 }
 
 .space-weather-box {

@@ -178,7 +178,7 @@ def ingest_usgs_earthquakes(db_path: Path = DB_PATH) -> int:
 
 
 def ingest_exchange_rates(db_path: Path = DB_PATH) -> int:
-    url = "https://api.frankfurter.app/latest?from=USD&to=KRW,EUR,JPY,GBP,CNY"
+    url = "https://api.frankfurter.app/latest?from=USD&to=KRW,JPY,EUR,CNY,GBP,AUD,CAD,CHF"
     now_iso = utc_now_iso()
     data = fetch_json(url, timeout=12)
     base = data.get("base", "USD")

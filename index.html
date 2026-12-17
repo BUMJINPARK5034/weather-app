@@ -97,6 +97,20 @@
       <div id="stored-stations-list" class="stations-grid"></div>
     </section>
 
+    <!-- 대표 국가 환율 현황 -->
+    <section id="rates-section" class="glass-card rates-section hidden" aria-label="대표 국가 환율">
+      <div class="section-header row-between">
+        <div class="rates-title-group">
+          <h3>💱 대표 국가 환율 (ECB 공식)</h3>
+          <span id="rate-date-label" class="section-sub">기준일 --</span>
+        </div>
+        <button id="rate-base-btn" type="button" class="chip" title="환율 표시 기준 전환">
+          원화 기준 (KRW)
+        </button>
+      </div>
+      <div id="rates-grid" class="rates-grid-top"></div>
+    </section>
+
     <!-- 메인 날씨 대시보드 -->
     <div id="weather-dashboard" class="dashboard hidden">
       <!-- 현재 날씨 히어로 카드 -->
@@ -227,16 +241,8 @@
         <div id="earthquake-list" class="extra-list"></div>
       </article>
 
-      <!-- ECB 공식 기준 환율 & NOAA 우주기상 -->
+      <!-- NOAA 우주기상 -->
       <div class="extra-stack">
-        <article class="glass-card extra-card">
-          <div class="section-header row-between">
-            <h3>💱 공식 기준 환율 (ECB · Frankfurter)</h3>
-            <span id="rate-date-label" class="section-sub">기준일 --</span>
-          </div>
-          <div id="rates-grid" class="rates-grid"></div>
-        </article>
-
         <article class="glass-card extra-card">
           <div class="section-header row-between">
             <h3>☀️ 우주기상 지자기 지수 (NOAA SWPC)</h3>

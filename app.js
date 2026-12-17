@@ -6,6 +6,7 @@
 
   const state = {
     unit: localStorage.getItem(UNIT_KEY) === 'F' ? 'F' : 'C',
+    rateMode: 'KRW',
     backendAvailable: false,
     snapshotData: null,
     currentLocation: null, // { lat, lon, name, source, mode }
@@ -67,6 +68,8 @@
     metricPrecip: document.getElementById('metric-precip'),
     extrasSection: document.getElementById('extras-section'),
     earthquakeList: document.getElementById('earthquake-list'),
+    ratesSection: document.getElementById('rates-section'),
+    rateBaseBtn: document.getElementById('rate-base-btn'),
     rateDateLabel: document.getElementById('rate-date-label'),
     ratesGrid: document.getElementById('rates-grid'),
     spaceWeatherBox: document.getElementById('space-weather-box'),
@@ -740,28 +743,8 @@
       });
     }
 
-    // 2) ECB 공식 환율
-    el.ratesGrid.innerHTML = '';
-    const rates = state.extras.exchange_rates || [];
-    if (rates.length > 0) {
-      el.rateDateLabel.textContent = `기준일 ${rates[0].rate_date}`;
-      rates.forEach((r) => {
-        const card = document.createElement('div');
-        card.className = 'rate-item';
-        const code = document.createElement('span');
-        code.className = 'rate-code';
-        code.textContent = `1 USD → ${r.target_currency}`;
-        const val = document.createElement('strong');
-        val.className = 'rate-val';
-        val.textContent = Number(r.rate).toLocaleString('ko-KR', {
-          maximumFractionDigits: r.target_currency === 'KRW' || r.target_currency === 'JPY' ? 1 : 3,
-        });
-        card.append(code, val);
-        el.ratesGrid.appendChild(card);
-      });
-    } else {
-      el.rateDateLabel.textContent = '기준일 --';
-    }
+    // 2) ECB 공식 대표 국가 환율
+    renderRates();
 
     // 3) NOAA SWPC 우주기상 Kp-Index
     el.spaceWeatherBox.innerHTML = '';
@@ -815,6 +798,78 @@
     }
 
     el.extrasSection.classList.remove('hidden');
+  }
+
+  function renderRates() {
+    const rates = state.extras?.exchange_rates || [];
+    el.ratesGrid.innerHTML = '';
+    if (rates.length === 0) {
+      el.ratesSection.classList.add('hidden');
+      el.rateDateLabel.textContent = '기준일 --';
+      return;
+    }
+
+    el.rateDateLabel.textContent = `기준일 ${rates[0].rate_date}`;
+    el.rateBaseBtn.textContent = state.rateMode === 'KRW' ? '원화 기준 (KRW)' : '달러 기준 (USD)';
+
+    const byCode = {};
+    rates.forEach((r) => {
+      byCode[r.target_currency] = Number(r.rate);
+    });
+    const usdToKrw = byCode.KRW;
+
+    const currencies = [
+      { code: 'USD', label: '🇺🇸 미국', unit: 1 },
+      { code: 'JPY', label: '🇯🇵 일본', unit: 100 },
+      { code: 'EUR', label: '🇪🇺 유럽연합', unit: 1 },
+      { code: 'CNY', label: '🇨🇳 중국', unit: 1 },
+      { code: 'GBP', label: '🇬🇧 영국', unit: 1 },
+      { code: 'AUD', label: '🇦🇺 호주', unit: 1 },
+      { code: 'CAD', label: '🇨🇦 캐나다', unit: 1 },
+      { code: 'CHF', label: '🇨🇭 스위스', unit: 1 },
+    ];
+
+    currencies.forEach((item) => {
+      const usdRate = item.code === 'USD' ? 1 : byCode[item.code];
+      if (!usdRate) return;
+
+      const card = document.createElement('div');
+      card.className = 'rate-item';
+
+      const top = document.createElement('div');
+      top.className = 'rate-top';
+
+      const country = document.createElement('span');
+      country.className = 'rate-country';
+      country.textContent = item.label;
+
+      const unitEl = document.createElement('span');
+      unitEl.className = 'rate-unit';
+      unitEl.textContent = `${item.unit} ${item.code}`;
+
+      top.append(country, unitEl);
+
+      const val = document.createElement('strong');
+      val.className = 'rate-val';
+
+      if (state.rateMode === 'KRW' && usdToKrw) {
+        const krwVal = (usdToKrw / usdRate) * item.unit;
+        val.textContent = `${krwVal.toLocaleString('ko-KR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}원`;
+      } else if (item.code === 'USD') {
+        unitEl.textContent = '1 USD →';
+        val.textContent = usdToKrw
+          ? `${usdToKrw.toLocaleString('ko-KR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} KRW`
+          : '1.00 USD';
+      } else {
+        unitEl.textContent = '1 USD →';
+        val.textContent = `${usdRate.toLocaleString('ko-KR', { maximumFractionDigits: item.code === 'JPY' ? 1 : 3 })} ${item.code}`;
+      }
+
+      card.append(top, val);
+      el.ratesGrid.appendChild(card);
+    });
+
+    el.ratesSection.classList.remove('hidden');
   }
 
   function renderHistory() {
@@ -1105,6 +1160,10 @@
   // 이벤트 바인딩
   el.locateBtn.addEventListener('click', requestBrowserLocation);
   el.ingestBtn.addEventListener('click', triggerBackendIngest);
+  el.rateBaseBtn.addEventListener('click', () => {
+    state.rateMode = state.rateMode === 'KRW' ? 'USD' : 'KRW';
+    renderRates();
+  });
 
   el.unitBtn.addEventListener('click', () => {
     state.unit = state.unit === 'C' ? 'F' : 'C';
