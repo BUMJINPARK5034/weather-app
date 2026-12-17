@@ -6,18 +6,28 @@
 
   const state = {
     unit: localStorage.getItem(UNIT_KEY) === 'F' ? 'F' : 'C',
-    currentLocation: null, // { lat, lon, name, source: 'gps' | 'search' | 'preset' }
+    backendAvailable: false,
+    snapshotData: null,
+    currentLocation: null, // { lat, lon, name, source, mode }
     weatherData: null,
     airData: null,
+    history: [],
+    storedLocations: [],
+    extras: null,
     savedPlaces: loadSavedPlaces(),
   };
 
-  // DOM 요소
   const el = {
     body: document.body,
+    backendModePill: document.getElementById('backend-mode-pill'),
+    backendStats: document.getElementById('backend-stats'),
+    ingestBtn: document.getElementById('ingest-btn'),
     statusBanner: document.getElementById('status-banner'),
     statusText: document.getElementById('status-text'),
     fallbackCities: document.getElementById('fallback-cities'),
+    storedStationsCard: document.getElementById('stored-stations-card'),
+    storedStationsList: document.getElementById('stored-stations-list'),
+    stationsCountLabel: document.getElementById('stations-count-label'),
     dashboard: document.getElementById('weather-dashboard'),
     searchForm: document.getElementById('search-form'),
     cityInput: document.getElementById('city-input'),
@@ -29,6 +39,7 @@
     savedPlacesWrap: document.getElementById('saved-places'),
     savedList: document.getElementById('saved-list'),
     sourceBadge: document.getElementById('source-badge'),
+    cacheBadge: document.getElementById('cache-badge'),
     locationName: document.getElementById('location-name'),
     locationCoords: document.getElementById('location-coords'),
     updatedTime: document.getElementById('updated-time'),
@@ -40,6 +51,8 @@
     precipProb: document.getElementById('precip-prob'),
     hourlyList: document.getElementById('hourly-list'),
     dailyList: document.getElementById('daily-list'),
+    historyCard: document.getElementById('history-card'),
+    historyList: document.getElementById('history-list'),
     metricHumidity: document.getElementById('metric-humidity'),
     metricHumidityNote: document.getElementById('metric-humidity-note'),
     metricWind: document.getElementById('metric-wind'),
@@ -52,9 +65,13 @@
     metricCloud: document.getElementById('metric-cloud'),
     metricSun: document.getElementById('metric-sun'),
     metricPrecip: document.getElementById('metric-precip'),
+    extrasSection: document.getElementById('extras-section'),
+    earthquakeList: document.getElementById('earthquake-list'),
+    rateDateLabel: document.getElementById('rate-date-label'),
+    ratesGrid: document.getElementById('rates-grid'),
+    spaceWeatherBox: document.getElementById('space-weather-box'),
   };
 
-  // WMO Weather Code 매핑
   function describeWmoCode(code, isDay = 1) {
     const map = {
       0: { label: '맑음', theme: isDay ? 'theme-clear-day' : 'theme-clear-night', icon: isDay ? 'sun' : 'moon' },
@@ -166,7 +183,6 @@
     return svgs[iconType] || svgs.cloud;
   }
 
-  // 상태 배너 제어
   function showStatus(message, { isError = false, showFallback = false, loading = false } = {}) {
     el.statusText.textContent = message;
     el.statusBanner.classList.remove('hidden', 'is-error', 'no-spin');
@@ -179,7 +195,6 @@
     el.statusBanner.classList.add('hidden');
   }
 
-  // 단위 변환
   function formatTemp(celsius, withUnit = true) {
     if (celsius == null || Number.isNaN(celsius)) return '--';
     const val = state.unit === 'F' ? (celsius * 9) / 5 + 32 : celsius;
@@ -190,11 +205,161 @@
     return state.unit === 'F' ? (celsius * 9) / 5 + 32 : celsius;
   }
 
+  function formatLocalTime(isoStr) {
+    if (!isoStr) return '--';
+    const d = new Date(isoStr);
+    if (Number.isNaN(d.getTime())) return isoStr;
+    return d.toLocaleString('ko-KR', {
+      month: 'numeric',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }
+
+  // 백엔드 연결 탐지 및 초기 적재 데이터 로드
+  async function initBackendConnection() {
+    if (window.location.protocol !== 'file:') {
+      try {
+        const res = await fetch('/api/health', { cache: 'no-store' });
+        if (res.ok) {
+          const health = await res.json();
+          if (health.backend === 'python-sqlite') {
+            state.backendAvailable = true;
+            updateBackendBanner(health.counts);
+            await Promise.all([loadStoredLocationsFromApi(), loadExtrasFromApi()]);
+            return;
+          }
+        }
+      } catch {
+        // 정적 호스팅(GitHub Pages) 모드로 폴백
+      }
+    }
+
+    state.backendAvailable = false;
+    el.ingestBtn.textContent = '스냅샷 다시 읽기';
+    await loadStaticSnapshot();
+  }
+
+  function updateBackendBanner(counts) {
+    if (state.backendAvailable) {
+      el.backendModePill.textContent = 'Python + SQLite 백엔드 연결됨';
+      el.backendModePill.className = 'backend-pill is-live';
+      el.backendStats.textContent =
+        `적재 현황: 지역 ${counts.locations} · 기상 스냅샷 ${counts.weather_snapshots} · 지진 ${counts.earthquakes} · 환율 ${counts.exchange_rates} · 우주기상 ${counts.space_weather}`;
+    } else {
+      el.backendModePill.textContent = '정적 스냅샷 + 실시간 API 모드';
+      el.backendModePill.className = 'backend-pill is-static';
+      if (counts) {
+        el.backendStats.textContent =
+          `저장 스냅샷: 지역 ${counts.locations} · 지진 ${counts.earthquakes} · 환율 ${counts.exchange_rates} · 우주기상 ${counts.space_weather}`;
+      } else {
+        el.backendStats.textContent = '백엔드 미실행 (로컬 서버 실행 시 SQLite DB 직접 적재 가능)';
+      }
+    }
+  }
+
+  async function loadStoredLocationsFromApi() {
+    try {
+      const res = await fetch('/api/locations', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      state.storedLocations = data.locations || [];
+      renderStoredStations();
+    } catch {
+      // ignore
+    }
+  }
+
+  async function loadExtrasFromApi() {
+    try {
+      const res = await fetch('/api/extras', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      state.extras = data;
+      updateBackendBanner(data.counts);
+      renderExtras();
+    } catch {
+      // ignore
+    }
+  }
+
+  async function loadStaticSnapshot() {
+    try {
+      const res = await fetch('./data/snapshot.json', { cache: 'no-store' });
+      if (!res.ok) throw new Error('no snapshot');
+      const snap = await res.json();
+      state.snapshotData = snap;
+      state.storedLocations = (snap.locations || []).map((loc) => ({
+        id: loc.id,
+        name: loc.name,
+        lat: loc.lat,
+        lon: loc.lon,
+        source: loc.source,
+        fetched_at: loc.fetched_at,
+        temperature_c: loc.summary?.temperature_c,
+        weather_code: loc.summary?.weather_code,
+        is_day: loc.summary?.is_day,
+        pm25: loc.summary?.pm25,
+      }));
+      state.extras = {
+        counts: snap.counts,
+        earthquakes: snap.earthquakes || [],
+        exchange_rates: snap.exchange_rates || [],
+        space_weather: snap.space_weather || [],
+      };
+      updateBackendBanner(snap.counts);
+      renderStoredStations();
+      renderExtras();
+    } catch {
+      updateBackendBanner(null);
+    }
+  }
+
+  async function triggerBackendIngest() {
+    if (!state.backendAvailable) {
+      await loadStaticSnapshot();
+      showStatus('정적 호스팅 모드에서는 저장된 snapshot.json을 다시 불러왔습니다. 실시간 DB 적재는 Python 백엔드에서 동작합니다.', {
+        showFallback: false,
+      });
+      setTimeout(hideStatus, 3500);
+      return;
+    }
+
+    el.ingestBtn.disabled = true;
+    const origText = el.ingestBtn.textContent;
+    el.ingestBtn.textContent = '공식 데이터 적재 중...';
+    try {
+      const res = await fetch('/api/ingest', { method: 'POST' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      state.storedLocations = data.locations || [];
+      state.extras = data;
+      updateBackendBanner(data.counts);
+      renderStoredStations();
+      renderExtras();
+      if (state.currentLocation) {
+        await loadWeatherForCoords(
+          state.currentLocation.lat,
+          state.currentLocation.lon,
+          state.currentLocation.name,
+          state.currentLocation.source,
+          true
+        );
+      }
+    } catch (err) {
+      showStatus(`백엔드 적재 실패: ${err.message}`, { isError: true });
+    } finally {
+      el.ingestBtn.disabled = false;
+      el.ingestBtn.textContent = origText;
+    }
+  }
+
   // 브라우저 위치 정보 요청
   function requestBrowserLocation() {
     if (!('geolocation' in navigator)) {
       showStatus(
-        '이 브라우저는 위치 정보(Geolocation API)를 지원하지 않습니다. 아래 도시를 선택하거나 검색해 주세요.',
+        '이 브라우저는 위치 정보(Geolocation API)를 지원하지 않습니다. 아래 도시 또는 적재된 지역을 선택해 주세요.',
         { isError: true, showFallback: true }
       );
       return;
@@ -204,20 +369,23 @@
 
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
-        const lat = pos.coords.latitude;
-        const lon = pos.coords.longitude;
-        await loadWeatherForCoords(lat, lon, null, 'gps');
+        await loadWeatherForCoords(pos.coords.latitude, pos.coords.longitude, null, 'gps');
       },
       (err) => {
         let msg = '현재 위치를 가져오지 못했습니다.';
         if (err.code === err.PERMISSION_DENIED) {
-          msg = '위치 접근 권한이 거부되었습니다. 브라우저 주소창에서 위치 권한을 허용하거나 도시를 검색해 주세요.';
+          msg = '위치 접근 권한이 거부되었습니다. 위치 권한을 허용하거나 DB 적재 지역 / 도시 검색을 이용해 주세요.';
         } else if (err.code === err.POSITION_UNAVAILABLE) {
-          msg = '위치 정보를 사용할 수 없습니다. 아래 빠른 선택 또는 도시 검색을 이용해 주세요.';
+          msg = '위치 정보를 사용할 수 없습니다. 아래 지역을 선택하거나 검색해 주세요.';
         } else if (err.code === err.TIMEOUT) {
-          msg = '위치 확인 시간이 초과되었습니다. 다시 시도하거나 도시를 선택해 주세요.';
+          msg = '위치 확인 시간이 초과되었습니다. 다시 시도하거나 지역을 선택해 주세요.';
         }
         showStatus(msg, { isError: true, showFallback: true });
+        // 위치 권한 거부 시에도 적재된 서울 등 첫 번째 지역 자동 표시로 빈 화면 방지
+        if (!state.weatherData && state.storedLocations.length > 0) {
+          const first = state.storedLocations[0];
+          loadWeatherForCoords(first.lat, first.lon, first.name, first.source || 'station');
+        }
       },
       {
         enableHighAccuracy: true,
@@ -227,8 +395,8 @@
     );
   }
 
-  // 역지오코딩 (위경도 -> 지역명)
-  async function reverseGeocode(lat, lon) {
+  // 역지오코딩 (정적 폴백용)
+  async function reverseGeocodeDirect(lat, lon) {
     try {
       const url = `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${encodeURIComponent(lat)}&longitude=${encodeURIComponent(lon)}&localityLanguage=ko`;
       const res = await fetch(url);
@@ -237,19 +405,77 @@
       const parts = [data.principalSubdivision, data.city, data.locality]
         .filter(Boolean)
         .filter((v, i, arr) => arr.indexOf(v) === i);
-      if (parts.length > 0) {
-        return parts.slice(0, 2).join(' ');
-      }
+      if (parts.length > 0) return parts.slice(0, 2).join(' ');
       if (data.countryName) return data.countryName;
     } catch {
-      // 역지오코딩 실패 시 좌표 표시로 폴백
+      // fallback
     }
     return `위도 ${lat.toFixed(2)}, 경도 ${lon.toFixed(2)}`;
   }
 
-  // 날씨 + 대기질 데이터 로드
-  async function loadWeatherForCoords(lat, lon, explicitName, source = 'gps') {
-    showStatus('최신 기상 데이터를 불러오는 중입니다...', { loading: true });
+  // 날씨 데이터 로드 (백엔드 API 우선, 불가 시 스냅샷/직접 API 폴백)
+  async function loadWeatherForCoords(lat, lon, explicitName, source = 'gps', force = false) {
+    showStatus('백엔드와 기상 데이터를 동기화하는 중입니다...', { loading: true });
+
+    if (state.backendAvailable) {
+      try {
+        const params = new URLSearchParams({
+          lat: String(lat),
+          lon: String(lon),
+          source,
+          force: force ? '1' : '0',
+        });
+        if (explicitName) params.set('name', explicitName);
+
+        const res = await fetch(`/api/weather?${params.toString()}`, { cache: 'no-store' });
+        if (!res.ok) {
+          const errJson = await res.json().catch(() => ({}));
+          throw new Error(errJson.error || `HTTP ${res.status}`);
+        }
+        const data = await res.json();
+        state.weatherData = data.weather;
+        state.airData = data.air;
+        state.history = data.history || [];
+        state.currentLocation = {
+          lat: data.lat,
+          lon: data.lon,
+          name: data.name,
+          source: data.source || source,
+          mode: data.mode,
+          fetchedAt: data.fetched_at,
+        };
+
+        hideStatus();
+        renderDashboard();
+        await Promise.all([loadStoredLocationsFromApi(), loadExtrasFromApi()]);
+        return;
+      } catch (err) {
+        showStatus(`백엔드 통신 실패: ${err.message}`, { isError: true, showFallback: true });
+        return;
+      }
+    }
+
+    // 정적 호스팅(GitHub Pages) 폴백: 스냅샷 또는 실시간 Open-Meteo
+    const snapMatch = (state.snapshotData?.locations || []).find(
+      (loc) => Math.abs(loc.lat - lat) < 0.02 && Math.abs(loc.lon - lon) < 0.02
+    );
+
+    if (snapMatch && !force) {
+      state.weatherData = snapMatch.weather;
+      state.airData = snapMatch.air;
+      state.history = [];
+      state.currentLocation = {
+        lat: snapMatch.lat,
+        lon: snapMatch.lon,
+        name: snapMatch.name,
+        source: snapMatch.source || source,
+        mode: 'snapshot',
+        fetchedAt: snapMatch.fetched_at,
+      };
+      hideStatus();
+      renderDashboard();
+      return;
+    }
 
     const weatherUrl =
       `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}` +
@@ -257,34 +483,32 @@
       `&hourly=temperature_2m,weather_code,precipitation_probability,is_day` +
       `&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_probability_max` +
       `&wind_speed_unit=ms&timezone=auto&forecast_days=7`;
-
     const airUrl =
       `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lat}&longitude=${lon}` +
-      `&current=pm10,pm2_5&timezone=auto`;
+      `&current=pm10,pm2_5,ozone&timezone=auto`;
 
     try {
-      const [weatherRes, airRes, resolvedName] = await Promise.allSettled([
+      const [wRes, aRes, nameRes] = await Promise.allSettled([
         fetch(weatherUrl).then((r) => {
           if (!r.ok) throw new Error(`날씨 API 오류 (${r.status})`);
           return r.json();
         }),
         fetch(airUrl).then((r) => (r.ok ? r.json() : null)),
-        explicitName ? Promise.resolve(explicitName) : reverseGeocode(lat, lon),
+        explicitName ? Promise.resolve(explicitName) : reverseGeocodeDirect(lat, lon),
       ]);
+      if (wRes.status !== 'fulfilled') throw wRes.reason;
 
-      if (weatherRes.status !== 'fulfilled') {
-        throw weatherRes.reason;
-      }
-
-      state.weatherData = weatherRes.value;
-      state.airData = airRes.status === 'fulfilled' ? airRes.value : null;
+      state.weatherData = wRes.value;
+      state.airData = aRes.status === 'fulfilled' ? aRes.value : null;
+      state.history = [];
       state.currentLocation = {
         lat,
         lon,
-        name: resolvedName.status === 'fulfilled' ? resolvedName.value : `위도 ${lat.toFixed(2)}, 경도 ${lon.toFixed(2)}`,
+        name: nameRes.status === 'fulfilled' ? nameRes.value : `위도 ${lat.toFixed(2)}, 경도 ${lon.toFixed(2)}`,
         source,
+        mode: 'browser-direct',
+        fetchedAt: new Date().toISOString(),
       };
-
       hideStatus();
       renderDashboard();
     } catch (err) {
@@ -295,7 +519,7 @@
     }
   }
 
-  // 도시 검색 (Open-Meteo Geocoding API)
+  // 도시 검색
   async function searchCities(query) {
     const trimmed = query.trim();
     if (!trimmed) {
@@ -304,11 +528,22 @@
     }
 
     try {
-      const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(trimmed)}&count=6&language=ko&format=json`;
-      const res = await fetch(url);
-      if (!res.ok) throw new Error('검색 요청 실패');
-      const data = await res.json();
-      renderSearchResults(data.results || []);
+      let results = [];
+      if (state.backendAvailable) {
+        const res = await fetch(`/api/search?q=${encodeURIComponent(trimmed)}`);
+        if (res.ok) {
+          const data = await res.json();
+          results = data.results || [];
+        }
+      } else {
+        const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(trimmed)}&count=6&language=ko&format=json`;
+        const res = await fetch(url);
+        if (res.ok) {
+          const data = await res.json();
+          results = data.results || [];
+        }
+      }
+      renderSearchResults(results);
     } catch {
       renderSearchResults([]);
     }
@@ -340,9 +575,7 @@
       subSpan.className = 'sub-region';
       subSpan.textContent = [place.admin1, place.country].filter(Boolean).join(', ');
 
-      btn.appendChild(mainSpan);
-      btn.appendChild(subSpan);
-
+      btn.append(mainSpan, subSpan);
       btn.addEventListener('click', () => {
         const displayName = place.admin1 && place.admin1 !== place.name
           ? `${place.name} · ${place.admin1}`
@@ -359,11 +592,8 @@
     el.searchResults.classList.remove('hidden');
   }
 
-  // 대기질 등급 판정 (한국 환경부 기준 참고)
   function getDustGrade(pm10, pm25) {
-    if (pm10 == null && pm25 == null) {
-      return { text: '정보 없음', cls: '' };
-    }
+    if (pm10 == null && pm25 == null) return { text: '정보 없음', cls: '' };
     const val25 = pm25 ?? 0;
     const val10 = pm10 ?? 0;
     if (val25 > 75 || val10 > 150) return { text: '매우나쁨', cls: 'aqi-very-bad' };
@@ -397,8 +627,7 @@
   function formatHourLabel(isoStr, isFirst) {
     if (isFirst) return '지금';
     const d = new Date(isoStr);
-    const hour = d.getHours();
-    return `${String(hour).padStart(2, '0')}시`;
+    return `${String(d.getHours()).padStart(2, '0')}시`;
   }
 
   function formatTimeOnly(isoStr) {
@@ -415,7 +644,213 @@
     return `${d.getMonth() + 1}/${d.getDate()} (${days[d.getDay()]})`;
   }
 
-  // 전체 대시보드 렌더링
+  // DB 적재 지역 현황판 렌더
+  function renderStoredStations() {
+    el.storedStationsList.innerHTML = '';
+    if (!state.storedLocations || state.storedLocations.length === 0) {
+      el.storedStationsCard.classList.add('hidden');
+      return;
+    }
+
+    el.stationsCountLabel.textContent = `${state.storedLocations.length}개 지역 저장됨`;
+    state.storedLocations.forEach((loc) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const isActive =
+        state.currentLocation &&
+        Math.abs(state.currentLocation.lat - loc.lat) < 0.02 &&
+        Math.abs(state.currentLocation.lon - loc.lon) < 0.02;
+      btn.className = `station-tile${isActive ? ' is-active' : ''}`;
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'station-name';
+      nameEl.textContent = loc.name;
+
+      const tempRow = document.createElement('div');
+      tempRow.className = 'station-temp-row';
+
+      const tempEl = document.createElement('strong');
+      tempEl.className = 'station-temp';
+      tempEl.textContent = formatTemp(loc.temperature_c, false);
+
+      const descEl = document.createElement('span');
+      descEl.className = 'station-meta';
+      descEl.textContent = describeWmoCode(loc.weather_code, loc.is_day ?? 1).label;
+
+      tempRow.append(tempEl, descEl);
+
+      const metaEl = document.createElement('span');
+      metaEl.className = 'station-meta';
+      metaEl.textContent = loc.pm25 != null ? `초미세 ${Math.round(loc.pm25)} ㎍/㎥` : formatLocalTime(loc.fetched_at);
+
+      btn.append(nameEl, tempRow, metaEl);
+      btn.addEventListener('click', () => {
+        loadWeatherForCoords(loc.lat, loc.lon, loc.name, loc.source || 'station');
+      });
+
+      el.storedStationsList.appendChild(btn);
+    });
+
+    el.storedStationsCard.classList.remove('hidden');
+  }
+
+  // 공식 공공 오픈데이터 렌더 (지진, 환율, 우주기상)
+  function renderExtras() {
+    if (!state.extras) {
+      el.extrasSection.classList.add('hidden');
+      return;
+    }
+
+    // 1) USGS 지진
+    el.earthquakeList.innerHTML = '';
+    const quakes = state.extras.earthquakes || [];
+    if (quakes.length === 0) {
+      const p = document.createElement('p');
+      p.className = 'metric-note';
+      p.textContent = '저장된 지진 데이터가 없습니다.';
+      el.earthquakeList.appendChild(p);
+    } else {
+      quakes.forEach((eq) => {
+        const a = document.createElement('a');
+        a.className = 'eq-row';
+        a.href = eq.url || 'https://earthquake.usgs.gov/';
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+
+        const left = document.createElement('div');
+        left.className = 'eq-left';
+
+        const mag = document.createElement('span');
+        mag.className = `eq-mag${eq.magnitude >= 5 ? ' is-high' : ''}`;
+        mag.textContent = `M ${Number(eq.magnitude).toFixed(1)}`;
+
+        const place = document.createElement('span');
+        place.className = 'eq-place';
+        const depthTxt = eq.depth_km != null ? ` (깊이 ${Math.round(eq.depth_km)}km)` : '';
+        place.textContent = `${eq.place}${depthTxt}`;
+
+        left.append(mag, place);
+
+        const time = document.createElement('span');
+        time.className = 'eq-time';
+        time.textContent = formatLocalTime(eq.event_time);
+
+        a.append(left, time);
+        el.earthquakeList.appendChild(a);
+      });
+    }
+
+    // 2) ECB 공식 환율
+    el.ratesGrid.innerHTML = '';
+    const rates = state.extras.exchange_rates || [];
+    if (rates.length > 0) {
+      el.rateDateLabel.textContent = `기준일 ${rates[0].rate_date}`;
+      rates.forEach((r) => {
+        const card = document.createElement('div');
+        card.className = 'rate-item';
+        const code = document.createElement('span');
+        code.className = 'rate-code';
+        code.textContent = `1 USD → ${r.target_currency}`;
+        const val = document.createElement('strong');
+        val.className = 'rate-val';
+        val.textContent = Number(r.rate).toLocaleString('ko-KR', {
+          maximumFractionDigits: r.target_currency === 'KRW' || r.target_currency === 'JPY' ? 1 : 3,
+        });
+        card.append(code, val);
+        el.ratesGrid.appendChild(card);
+      });
+    } else {
+      el.rateDateLabel.textContent = '기준일 --';
+    }
+
+    // 3) NOAA SWPC 우주기상 Kp-Index
+    el.spaceWeatherBox.innerHTML = '';
+    const sw = state.extras.space_weather || [];
+    if (sw.length > 0) {
+      const latest = sw[0];
+      const kp = Number(latest.kp_index);
+      let statusLabel = '안정 (Quiet)';
+      if (kp >= 5) statusLabel = '지자기 폭풍 (Storm)';
+      else if (kp >= 4) statusLabel = '활동 증가 (Active)';
+
+      const hero = document.createElement('div');
+      hero.className = 'kp-hero';
+
+      const left = document.createElement('div');
+      const val = document.createElement('div');
+      val.className = 'kp-val';
+      val.textContent = `Kp ${kp.toFixed(2)}`;
+      const note = document.createElement('div');
+      note.className = 'metric-note';
+      note.textContent = statusLabel;
+      left.append(val, note);
+
+      const right = document.createElement('div');
+      right.className = 'section-sub';
+      right.textContent = formatLocalTime(`${latest.time_tag}Z`);
+
+      hero.append(left, right);
+      el.spaceWeatherBox.appendChild(hero);
+
+      const bars = document.createElement('div');
+      bars.className = 'kp-bars';
+      sw.slice(0, 8).reverse().forEach((item) => {
+        const col = document.createElement('div');
+        col.className = 'kp-bar-col';
+
+        const bar = document.createElement('div');
+        const k = Number(item.kp_index);
+        bar.className = `kp-bar${k >= 5 ? ' is-high' : k >= 3.5 ? ' is-mid' : ''}`;
+        bar.style.height = `${Math.min(100, Math.max(15, (k / 9) * 100))}%`;
+        bar.title = `${item.time_tag} UTC: Kp ${k}`;
+
+        const lbl = document.createElement('span');
+        lbl.className = 'kp-bar-lbl';
+        lbl.textContent = k.toFixed(1);
+
+        col.append(bar, lbl);
+        bars.appendChild(col);
+      });
+      el.spaceWeatherBox.appendChild(bars);
+    }
+
+    el.extrasSection.classList.remove('hidden');
+  }
+
+  function renderHistory() {
+    el.historyList.innerHTML = '';
+    if (!state.history || state.history.length === 0) {
+      el.historyCard.classList.add('hidden');
+      return;
+    }
+
+    state.history.forEach((h) => {
+      const row = document.createElement('div');
+      row.className = 'history-row';
+
+      const t = document.createElement('span');
+      t.className = 'history-time';
+      t.textContent = formatLocalTime(h.fetched_at);
+
+      const temp = document.createElement('strong');
+      temp.textContent = formatTemp(h.temperature_c);
+
+      const hum = document.createElement('span');
+      hum.textContent = `습도 ${h.humidity ?? '--'}%`;
+
+      const wind = document.createElement('span');
+      wind.textContent = `바람 ${h.wind_speed != null ? Number(h.wind_speed).toFixed(1) : '--'}m/s`;
+
+      const pm = document.createElement('span');
+      pm.textContent = `PM2.5 ${h.pm25 != null ? Math.round(h.pm25) : '--'}`;
+
+      row.append(t, temp, hum, wind, pm);
+      el.historyList.appendChild(row);
+    });
+
+    el.historyCard.classList.remove('hidden');
+  }
+
   function renderDashboard() {
     if (!state.weatherData || !state.currentLocation) return;
 
@@ -423,30 +858,39 @@
     const loc = state.currentLocation;
     const meta = describeWmoCode(current.weather_code, current.is_day);
 
-    // 배경 테마 적용
     el.body.className = meta.theme;
 
-    // 위치 및 메타
     const badgeLabels = {
       gps: 'GPS 현재 위치',
       search: '검색한 지역',
       preset: '선택한 지역',
+      station: 'DB 적재 거점',
     };
     el.sourceBadge.textContent = badgeLabels[loc.source] || '현재 지역';
+
+    const modeMap = {
+      'db-cache': 'SQLite DB 캐시 응답',
+      'live-ingested': '백엔드 신규 적재 완료',
+      snapshot: '저장 스냅샷',
+      'browser-direct': '브라우저 직접 조회',
+    };
+    if (loc.mode && modeMap[loc.mode]) {
+      el.cacheBadge.textContent = modeMap[loc.mode];
+      el.cacheBadge.classList.remove('hidden');
+    } else {
+      el.cacheBadge.classList.add('hidden');
+    }
+
     el.locationName.textContent = loc.name;
     el.locationCoords.textContent = `위도 ${loc.lat.toFixed(4)}° · 경도 ${loc.lon.toFixed(4)}°`;
+    el.updatedTime.textContent = `적재 시각 ${formatLocalTime(loc.fetchedAt)}`;
 
-    const now = new Date();
-    el.updatedTime.textContent = `업데이트 ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-
-    // 현재 날씨
     el.currentIcon.innerHTML = getWeatherSvg(meta.icon);
     el.currentTemp.textContent = formatTemp(current.temperature_2m, false);
     el.weatherDesc.textContent = meta.label;
     el.feelsLike.textContent = formatTemp(current.apparent_temperature);
     el.todayMinMax.textContent = `${formatTemp(daily.temperature_2m_max[0], false)} / ${formatTemp(daily.temperature_2m_min[0], false)}`;
 
-    // 현재 시각과 가장 가까운 시간 인덱스 찾기
     const currentIsoHour = current.time.slice(0, 13);
     let startHourIdx = hourly.time.findIndex((t) => t.startsWith(currentIsoHour));
     if (startHourIdx < 0) startHourIdx = 0;
@@ -454,7 +898,6 @@
     const currentPop = hourly.precipitation_probability?.[startHourIdx] ?? daily.precipitation_probability_max?.[0] ?? 0;
     el.precipProb.textContent = `${currentPop}%`;
 
-    // 세부 지표
     el.metricHumidity.textContent = `${current.relative_humidity_2m}%`;
     el.metricHumidityNote.textContent = getHumidityNote(current.relative_humidity_2m);
 
@@ -467,10 +910,10 @@
 
     const pm10 = state.airData?.current?.pm10;
     const pm25 = state.airData?.current?.pm2_5;
+    const ozone = state.airData?.current?.ozone;
     const grade = getDustGrade(pm10, pm25);
     el.metricAqi.innerHTML = '';
-    const aqiText = document.createTextNode(grade.text);
-    el.metricAqi.appendChild(aqiText);
+    el.metricAqi.appendChild(document.createTextNode(grade.text));
     if (grade.cls) {
       const badge = document.createElement('span');
       badge.className = `aqi-badge ${grade.cls}`;
@@ -479,7 +922,7 @@
     }
     el.metricAqiNote.textContent =
       pm10 != null || pm25 != null
-        ? `미세 ${pm10 != null ? Math.round(pm10) : '-'} · 초미세 ${pm25 != null ? Math.round(pm25) : '-'} ㎍/㎥`
+        ? `미세 ${pm10 != null ? Math.round(pm10) : '-'} · 초미세 ${pm25 != null ? Math.round(pm25) : '-'}${ozone != null ? ` · 오존 ${Math.round(ozone)}` : ''} ㎍/㎥`
         : '대기질 데이터를 불러올 수 없습니다';
 
     el.metricPressure.textContent = `${Math.round(current.surface_pressure)} hPa`;
@@ -488,7 +931,6 @@
     el.metricSun.textContent = `${formatTimeOnly(daily.sunrise?.[0])} / ${formatTimeOnly(daily.sunset?.[0])}`;
     el.metricPrecip.textContent = `현재 강수량 ${current.precipitation} mm`;
 
-    // 시간별 예보 (24시간)
     el.hourlyList.innerHTML = '';
     const endHourIdx = Math.min(startHourIdx + 24, hourly.time.length);
     for (let i = startHourIdx; i < endHourIdx; i += 1) {
@@ -501,8 +943,7 @@
 
       const iconEl = document.createElement('div');
       iconEl.className = 'hour-icon';
-      const hMeta = describeWmoCode(hourly.weather_code[i], hourly.is_day[i]);
-      iconEl.innerHTML = getWeatherSvg(hMeta.icon);
+      iconEl.innerHTML = getWeatherSvg(describeWmoCode(hourly.weather_code[i], hourly.is_day[i]).icon);
 
       const rainEl = document.createElement('span');
       rainEl.className = 'hour-rain';
@@ -517,7 +958,6 @@
       el.hourlyList.appendChild(item);
     }
 
-    // 주간 예보 (7일)
     el.dailyList.innerHTML = '';
     const weekMin = Math.min(...daily.temperature_2m_min);
     const weekMax = Math.max(...daily.temperature_2m_max);
@@ -533,8 +973,7 @@
 
       const iconEl = document.createElement('div');
       iconEl.className = 'day-icon';
-      const dMeta = describeWmoCode(daily.weather_code[i], 1);
-      iconEl.innerHTML = getWeatherSvg(dMeta.icon);
+      iconEl.innerHTML = getWeatherSvg(describeWmoCode(daily.weather_code[i], 1).icon);
 
       const rainEl = document.createElement('span');
       rainEl.className = 'day-rain';
@@ -567,10 +1006,11 @@
 
     updateSaveButton();
     renderSavedPlaces();
+    renderStoredStations();
+    renderHistory();
     el.dashboard.classList.remove('hidden');
   }
 
-  // 즐겨찾기 관리
   function loadSavedPlaces() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
@@ -585,7 +1025,7 @@
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state.savedPlaces));
     } catch {
-      // ignore storage quota errors
+      // ignore
     }
   }
 
@@ -664,6 +1104,7 @@
 
   // 이벤트 바인딩
   el.locateBtn.addEventListener('click', requestBrowserLocation);
+  el.ingestBtn.addEventListener('click', triggerBackendIngest);
 
   el.unitBtn.addEventListener('click', () => {
     state.unit = state.unit === 'C' ? 'F' : 'C';
@@ -681,7 +1122,8 @@
       state.currentLocation.lat,
       state.currentLocation.lon,
       state.currentLocation.source === 'gps' ? null : state.currentLocation.name,
-      state.currentLocation.source
+      state.currentLocation.source,
+      true
     );
   });
 
@@ -711,15 +1153,15 @@
 
   el.fallbackCities.querySelectorAll('.chip').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const lat = Number(btn.dataset.lat);
-      const lon = Number(btn.dataset.lon);
-      const name = btn.dataset.name;
-      loadWeatherForCoords(lat, lon, name, 'preset');
+      loadWeatherForCoords(Number(btn.dataset.lat), Number(btn.dataset.lon), btn.dataset.name, 'preset');
     });
   });
 
   // 초기 실행
-  el.unitBtn.textContent = `°${state.unit}`;
-  renderSavedPlaces();
-  requestBrowserLocation();
+  (async function bootstrap() {
+    el.unitBtn.textContent = `°${state.unit}`;
+    renderSavedPlaces();
+    await initBackendConnection();
+    requestBrowserLocation();
+  })();
 })();

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>내 위치 날씨 — Location Weather</title>
+  <title>내 위치 날씨 &amp; 오픈데이터 — Location Weather Platform</title>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body class="theme-clear-day">
@@ -53,6 +53,19 @@
       </div>
     </header>
 
+    <!-- 백엔드 연결 및 데이터 적재 상태 바 -->
+    <section class="backend-bar glass-card" aria-label="백엔드 데이터 적재 상태">
+      <div class="backend-status-left">
+        <span id="backend-mode-pill" class="backend-pill">연결 확인 중...</span>
+        <span id="backend-stats" class="backend-stats">DB 적재 통계 불러오는 중</span>
+      </div>
+      <div class="backend-actions">
+        <button id="ingest-btn" type="button" class="pill-btn primary-btn">
+          <span>공식 데이터 지금 적재</span>
+        </button>
+      </div>
+    </section>
+
     <!-- 상태 배너 (로딩 / 위치 권한 안내 / 오류) -->
     <section id="status-banner" class="status-banner hidden" role="status" aria-live="polite">
       <div class="status-content">
@@ -75,6 +88,15 @@
       <div id="saved-list" class="saved-list"></div>
     </section>
 
+    <!-- DB 적재 지역 현황판 -->
+    <section id="stored-stations-card" class="glass-card stations-card hidden" aria-label="DB 적재 지역 현황">
+      <div class="section-header row-between">
+        <h3>DB 적재 지역 현황 (클릭하여 조회)</h3>
+        <span id="stations-count-label" class="section-sub">0개 지역</span>
+      </div>
+      <div id="stored-stations-list" class="stations-grid"></div>
+    </section>
+
     <!-- 메인 날씨 대시보드 -->
     <div id="weather-dashboard" class="dashboard hidden">
       <!-- 현재 날씨 히어로 카드 -->
@@ -83,6 +105,7 @@
           <div class="location-meta">
             <div class="location-row">
               <span id="source-badge" class="source-badge">GPS 현재 위치</span>
+              <span id="cache-badge" class="cache-badge hidden">--</span>
               <button id="save-place-btn" type="button" class="star-btn" title="이 지역 저장하기" aria-label="이 지역 저장">
                 ☆
               </button>
@@ -92,7 +115,7 @@
           </div>
           <div class="updated-meta">
             <span id="updated-time">업데이트 --:--</span>
-            <button id="refresh-btn" type="button" class="icon-btn subtle" title="새로고침" aria-label="날씨 새로고침">
+            <button id="refresh-btn" type="button" class="icon-btn subtle" title="강제 새로고침 (신규 적재)" aria-label="날씨 새로고침">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <polyline points="23 4 23 10 17 10"></polyline>
                 <polyline points="1 20 1 14 7 14"></polyline>
@@ -157,7 +180,7 @@
         </article>
 
         <article class="glass-card metric-card">
-          <span class="metric-label">대기질 (미세 / 초미세)</span>
+          <span class="metric-label">대기질 (미세 / 초미세 / 오존)</span>
           <strong id="metric-aqi" class="metric-value">--</strong>
           <span id="metric-aqi-note" class="metric-note">--</span>
         </article>
@@ -182,11 +205,51 @@
         </div>
         <div id="daily-list" class="daily-list"></div>
       </section>
+
+      <!-- 현재 지역 DB 관측 적재 이력 -->
+      <section id="history-card" class="glass-card history-card hidden" aria-label="관측 적재 이력">
+        <div class="section-header row-between">
+          <h3>이 지역 DB 관측 적재 이력</h3>
+          <span class="section-sub">SQLite `weather_snapshots`</span>
+        </div>
+        <div id="history-list" class="history-list"></div>
+      </section>
     </div>
+
+    <!-- 공식 공공 오픈데이터 섹션 (API 키 없이 백엔드 적재) -->
+    <section id="extras-section" class="extras-grid hidden" aria-label="공식 공공 데이터 피드">
+      <!-- USGS 실시간 지진 현황 -->
+      <article class="glass-card extra-card">
+        <div class="section-header row-between">
+          <h3>🌍 실시간 지진 현황 (USGS 공식)</h3>
+          <span class="section-sub">최근 24시간 M2.5+</span>
+        </div>
+        <div id="earthquake-list" class="extra-list"></div>
+      </article>
+
+      <!-- ECB 공식 기준 환율 & NOAA 우주기상 -->
+      <div class="extra-stack">
+        <article class="glass-card extra-card">
+          <div class="section-header row-between">
+            <h3>💱 공식 기준 환율 (ECB · Frankfurter)</h3>
+            <span id="rate-date-label" class="section-sub">기준일 --</span>
+          </div>
+          <div id="rates-grid" class="rates-grid"></div>
+        </article>
+
+        <article class="glass-card extra-card">
+          <div class="section-header row-between">
+            <h3>☀️ 우주기상 지자기 지수 (NOAA SWPC)</h3>
+            <span class="section-sub">Planetary K-index</span>
+          </div>
+          <div id="space-weather-box" class="space-weather-box"></div>
+        </article>
+      </div>
+    </section>
 
     <footer class="app-footer">
       <p>
-        Browser Geolocation API · Open-Meteo Weather &amp; Air Quality · BigDataCloud Reverse Geocoding
+        Python + SQLite Backend · Open-Meteo · USGS Earthquake Feed · ECB/Frankfurter · NOAA SWPC (All Keyless Official APIs)
       </p>
     </footer>
   </main>
