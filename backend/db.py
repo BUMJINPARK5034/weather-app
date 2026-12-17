@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from pathlib import Path
 from typing import Any
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT_DIR / "data"
-DB_PATH = DATA_DIR / "weather.db"
-SNAPSHOT_PATH = DATA_DIR / "snapshot.json"
+SEED_SNAPSHOT_PATH = DATA_DIR / "snapshot.json"
+IS_SERVERLESS = bool(os.environ.get("VERCEL") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME"))
+DB_PATH = Path("/tmp/weather.db") if IS_SERVERLESS else (DATA_DIR / "weather.db")
+SNAPSHOT_PATH = Path("/tmp/snapshot.json") if IS_SERVERLESS else SEED_SNAPSHOT_PATH
 
 SCHEMA_SQL = """
 PRAGMA journal_mode = WAL;
@@ -104,6 +107,95 @@ def get_connection(db_path: Path = DB_PATH) -> sqlite3.Connection:
 def init_db(db_path: Path = DB_PATH) -> None:
     with get_connection(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
+        count = conn.execute("SELECT COUNT(*) FROM weather_snapshots").fetchone()[0]
+        if count == 0 and SEED_SNAPSHOT_PATH.exists():
+            _seed_from_snapshot(conn, SEED_SNAPSHOT_PATH)
+            conn.commit()
+
+
+def _seed_from_snapshot(conn: sqlite3.Connection, seed_path: Path) -> None:
+    try:
+        payload = json.loads(seed_path.read_text(encoding="utf-8"))
+    except Exception:
+        return
+
+    generated_at = payload.get("generated_at") or ""
+    for loc in payload.get("locations", []):
+        name = loc.get("name") or "Unknown"
+        lat = loc.get("lat")
+        lon = loc.get("lon")
+        source = loc.get("source") or "station"
+        fetched_at = loc.get("fetched_at") or generated_at
+        weather_data = loc.get("weather")
+        air_data = loc.get("air")
+        if lat is None or lon is None or not weather_data:
+            continue
+        loc_id = find_or_create_location(conn, name, float(lat), float(lon), source, fetched_at)
+        save_weather_snapshot(conn, loc_id, fetched_at, weather_data, air_data)
+
+    for eq in payload.get("earthquakes", []):
+        if not eq.get("id"):
+            continue
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO earthquakes
+                (id, place, magnitude, depth_km, event_time, url, lat, lon, fetched_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                eq["id"],
+                eq.get("place") or "Unknown",
+                float(eq.get("magnitude") or 0),
+                eq.get("depth_km"),
+                eq.get("event_time") or generated_at,
+                eq.get("url"),
+                eq.get("lat"),
+                eq.get("lon"),
+                eq.get("fetched_at") or generated_at,
+            ),
+        )
+
+    for rate in payload.get("exchange_rates", []):
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO exchange_rates
+                (base_currency, target_currency, rate, rate_date, fetched_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                rate.get("base_currency") or "USD",
+                rate["target_currency"],
+                float(rate["rate"]),
+                rate["rate_date"],
+                rate.get("fetched_at") or generated_at,
+            ),
+        )
+
+    for sw in payload.get("space_weather", []):
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO space_weather
+                (time_tag, kp_index, a_running, station_count, fetched_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                sw["time_tag"],
+                float(sw["kp_index"]),
+                sw.get("a_running"),
+                sw.get("station_count"),
+                sw.get("fetched_at") or generated_at,
+            ),
+        )
+
+    for run in payload.get("ingest_runs", []):
+        log_ingest_run(
+            conn,
+            run.get("source") or "snapshot-seed",
+            run.get("status") or "ok",
+            int(run.get("records_saved") or 0),
+            run.get("detail") or "seeded from snapshot.json",
+            run.get("ran_at") or generated_at,
+        )
 
 
 def find_or_create_location(

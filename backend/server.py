@@ -193,10 +193,25 @@ class WeatherRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.end_headers()
 
-    def do_GET(self) -> None:
+    def _ensure_db(self) -> None:
+        if not DB_PATH.exists():
+            with INGEST_LOCK:
+                init_db(DB_PATH)
+        else:
+            init_db(DB_PATH)
+
+    def _parse_target(self) -> tuple[str, dict[str, list[str]]]:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         query = urllib.parse.parse_qs(parsed.query)
+        if path in ("/api/index", "/api/index.py") and "route" in query:
+            route_val = query.pop("route")[0].lstrip("/")
+            path = f"/api/{route_val}"
+        return path, query
+
+    def do_GET(self) -> None:
+        self._ensure_db()
+        path, query = self._parse_target()
 
         if path == "/api/health":
             meta = get_db_counts_and_runs()
@@ -272,8 +287,9 @@ class WeatherRequestHandler(BaseHTTPRequestHandler):
         self.serve_static(path)
 
     def do_POST(self) -> None:
-        parsed = urllib.parse.urlparse(self.path)
-        if parsed.path == "/api/ingest":
+        self._ensure_db()
+        path, _ = self._parse_target()
+        if path == "/api/ingest":
             with INGEST_LOCK:
                 summary = run_full_ingestion(DB_PATH, SNAPSHOT_PATH)
             payload = {"summary": summary, **get_extras_payload(), "locations": get_persisted_locations()}
@@ -285,7 +301,7 @@ class WeatherRequestHandler(BaseHTTPRequestHandler):
     def serve_static(self, req_path: str) -> None:
         rel = "index.html" if req_path in ("", "/") else req_path.lstrip("/")
         # Block access to backend internals or database file directly
-        if rel.startswith("backend/") or rel.endswith(".db") or rel.endswith(".db-wal") or rel.endswith(".db-shm"):
+        if rel.startswith(("backend/", "api/")) or rel.endswith((".db", ".db-wal", ".db-shm")):
             self.send_error(HTTPStatus.FORBIDDEN, "Forbidden")
             return
 
